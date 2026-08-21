@@ -91,25 +91,40 @@ export const api = {
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
+    // Events can arrive split across network chunks, so buffer partial lines
+    // between reads instead of parsing each chunk independently.
+    let buffer = '';
+
+    const handleLine = (line) => {
+      if (line.startsWith('data: ')) {
+        const data = line.slice(6);
+        try {
+          const event = JSON.parse(data);
+          onEvent(event.type, event);
+        } catch (e) {
+          console.error('Failed to parse SSE event:', e);
+        }
+      }
+    };
 
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
 
-      const chunk = decoder.decode(value);
-      const lines = chunk.split('\n');
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split('\n');
+      buffer = lines.pop(); // keep the trailing partial line for the next chunk
 
       for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const data = line.slice(6);
-          try {
-            const event = JSON.parse(data);
-            onEvent(event.type, event);
-          } catch (e) {
-            console.error('Failed to parse SSE event:', e);
-          }
-        }
+        handleLine(line);
       }
+    }
+
+    // Flush whatever remains after the stream ends
+    buffer += decoder.decode();
+    if (buffer) {
+      handleLine(buffer);
     }
   },
 };

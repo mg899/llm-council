@@ -10,18 +10,6 @@ function App() {
   const [currentConversation, setCurrentConversation] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
 
-  // Load conversations on mount
-  useEffect(() => {
-    loadConversations();
-  }, []);
-
-  // Load conversation details when selected
-  useEffect(() => {
-    if (currentConversationId) {
-      loadConversation(currentConversationId);
-    }
-  }, [currentConversationId]);
-
   const loadConversations = async () => {
     try {
       const convs = await api.listConversations();
@@ -40,14 +28,27 @@ function App() {
     }
   };
 
+  // Load the conversation list once on mount
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial data fetch
+    loadConversations();
+  }, []);
+
   const handleNewConversation = async () => {
     try {
       const newConv = await api.createConversation();
       setConversations([
-        { id: newConv.id, created_at: newConv.created_at, message_count: 0 },
+        {
+          id: newConv.id,
+          created_at: newConv.created_at,
+          title: newConv.title,
+          message_count: 0,
+        },
         ...conversations,
       ]);
       setCurrentConversationId(newConv.id);
+      // The API returns the full (empty) conversation, no refetch needed
+      setCurrentConversation(newConv);
     } catch (error) {
       console.error('Failed to create conversation:', error);
     }
@@ -55,6 +56,17 @@ function App() {
 
   const handleSelectConversation = (id) => {
     setCurrentConversationId(id);
+    loadConversation(id);
+  };
+
+  // Immutably merge fields into the last (in-flight assistant) message
+  const updateLastMessage = (update) => {
+    setCurrentConversation((prev) => {
+      const messages = [...prev.messages];
+      const lastMsg = messages[messages.length - 1];
+      messages[messages.length - 1] = { ...lastMsg, ...update(lastMsg) };
+      return { ...prev, messages };
+    });
   };
 
   const handleSendMessage = async (content) => {
@@ -93,61 +105,43 @@ function App() {
       await api.sendMessageStream(currentConversationId, content, (eventType, event) => {
         switch (eventType) {
           case 'stage1_start':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.loading.stage1 = true;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              loading: { ...msg.loading, stage1: true },
+            }));
             break;
 
           case 'stage1_complete':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.stage1 = event.data;
-              lastMsg.loading.stage1 = false;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              stage1: event.data,
+              loading: { ...msg.loading, stage1: false },
+            }));
             break;
 
           case 'stage2_start':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.loading.stage2 = true;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              loading: { ...msg.loading, stage2: true },
+            }));
             break;
 
           case 'stage2_complete':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.stage2 = event.data;
-              lastMsg.metadata = event.metadata;
-              lastMsg.loading.stage2 = false;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              stage2: event.data,
+              metadata: event.metadata,
+              loading: { ...msg.loading, stage2: false },
+            }));
             break;
 
           case 'stage3_start':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.loading.stage3 = true;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              loading: { ...msg.loading, stage3: true },
+            }));
             break;
 
           case 'stage3_complete':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.stage3 = event.data;
-              lastMsg.loading.stage3 = false;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              stage3: event.data,
+              loading: { ...msg.loading, stage3: false },
+            }));
             break;
 
           case 'title_complete':

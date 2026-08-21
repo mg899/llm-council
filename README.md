@@ -2,7 +2,7 @@
 
 ![llmcouncil](header.jpg)
 
-The idea of this repo is that instead of asking a question to your favorite LLM provider (e.g. OpenAI GPT 5.1, Google Gemini 3.0 Pro, Anthropic Claude Sonnet 4.5, xAI Grok 4, eg.c), you can group them into your "LLM Council". This repo is a simple, local web app that essentially looks like ChatGPT except it uses OpenRouter to send your query to multiple LLMs, it then asks them to review and rank each other's work, and finally a Chairman LLM produces the final response.
+The idea of this repo is that instead of asking a question to your favorite LLM provider (e.g. OpenAI GPT 5.6, Google Gemini 3.1 Pro, Anthropic Claude Sonnet 5, xAI Grok 4.6, etc.), you can group them into your "LLM Council". This repo is a simple, local web app that essentially looks like ChatGPT except it uses OpenRouter to send your query to multiple LLMs, it then asks them to review and rank each other's work, and finally a Chairman LLM produces the final response.
 
 In a bit more detail, here is what happens when you submit a query:
 
@@ -48,13 +48,13 @@ Edit `backend/config.py` to customize the council:
 
 ```python
 COUNCIL_MODELS = [
-    "openai/gpt-5.1",
-    "google/gemini-3-pro-preview",
-    "anthropic/claude-sonnet-4.5",
-    "x-ai/grok-4",
+    "openai/gpt-5.6-sol",
+    "google/gemini-3.1-pro-preview",
+    "anthropic/claude-sonnet-5",
+    "x-ai/grok-4.6",
 ]
 
-CHAIRMAN_MODEL = "google/gemini-3-pro-preview"
+CHAIRMAN_MODEL = "google/gemini-3.1-pro-preview"
 ```
 
 ## Running the Application
@@ -78,6 +78,16 @@ npm run dev
 ```
 
 Then open http://localhost:5173 in your browser.
+
+## Development
+
+```bash
+uv run pytest                       # unit tests (offline, no API key needed)
+uv run ruff check backend tests     # lint
+cd frontend && npm run lint         # frontend lint
+```
+
+See `MODERNIZATION.md` for the state of the codebase and the improvement roadmap.
 
 ## Tech Stack
 

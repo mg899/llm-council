@@ -13,13 +13,17 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 **`config.py`**
 - Contains `COUNCIL_MODELS` (list of OpenRouter model identifiers)
 - Contains `CHAIRMAN_MODEL` (model that synthesizes final answer)
+- Contains `TITLE_MODEL` (fast/cheap model for conversation titles)
 - Uses environment variable `OPENROUTER_API_KEY` from `.env`
 - Backend runs on **port 8001** (NOT 8000 - user had another app on 8000)
 
 **`openrouter.py`**
 - `query_model()`: Single async model query
 - `query_models_parallel()`: Parallel queries using `asyncio.gather()`
-- Returns dict with 'content' and optional 'reasoning_details'
+- Returns dict with 'content', optional 'reasoning_details', and 'usage' (tokens + cost)
+- Shared pooled `httpx.AsyncClient` (module-level, closed via FastAPI lifespan) — do not create per-request clients
+- Retries transient failures (408/429/5xx, timeouts) up to 2 times with exponential backoff
+- Read timeout is 300s to accommodate reasoning models; title generation passes a 30s override
 - Graceful degradation: returns None on failure, continues with successful responses
 
 **`council.py`** - The Core Logic
@@ -36,21 +40,26 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 
 **`storage.py`**
 - JSON-based conversation storage in `data/conversations/`
-- Each conversation: `{id, created_at, messages[]}`
-- Assistant messages contain: `{role, stage1, stage2, stage3}`
-- Note: metadata (label_to_model, aggregate_rankings) is NOT persisted to storage, only returned via API
+- Each conversation: `{id, created_at, title, messages[]}`
+- Assistant messages contain: `{role, stage1, stage2, stage3, metadata}`
+- Metadata (label_to_model, aggregate_rankings) IS persisted with each assistant message
+  (conversations saved before Aug 2026 lack it and degrade gracefully in the UI)
+- Writes are atomic (temp file + `os.replace`); corrupt files are skipped when listing
 
 **`main.py`**
 - FastAPI app with CORS enabled for localhost:5173 and localhost:3000
-- POST `/api/conversations/{id}/message` returns metadata in addition to stages
+- POST `/api/conversations/{id}/message` runs all stages and returns them in one response
+- POST `/api/conversations/{id}/message/stream` is what the frontend uses: Server-Sent Events
+  emitting stageN_start/stageN_complete/title_complete/complete/error events as stages finish
 - Metadata includes: label_to_model mapping and aggregate_rankings
 
 ### Frontend Structure (`frontend/src/`)
 
 **`App.jsx`**
 - Main orchestration: manages conversations list and current conversation
-- Handles message sending and metadata storage
-- Important: metadata is stored in the UI state for display but not persisted to backend JSON
+- Consumes the SSE stream via `api.sendMessageStream()` and progressively fills in the
+  in-flight assistant message as stage events arrive (immutable state updates only)
+- Metadata arrives with the stage2_complete event and is also persisted by the backend
 
 **`components/ChatInterface.jsx`**
 - Multiline textarea (3 rows, resizable)
@@ -93,7 +102,7 @@ This strict format allows reliable parsing while still getting thoughtful evalua
 
 ### De-anonymization Strategy
 - Models receive: "Response A", "Response B", etc.
-- Backend creates mapping: `{"Response A": "openai/gpt-5.1", ...}`
+- Backend creates mapping: `{"Response A": "openai/gpt-5.6-sol", ...}`
 - Frontend displays model names in **bold** for readability
 - Users see explanation that original evaluation used anonymous labels
 - This prevents bias while maintaining transparency
@@ -130,20 +139,25 @@ Models are hardcoded in `backend/config.py`. Chairman can be same or different f
 1. **Module Import Errors**: Always run backend as `python -m backend.main` from project root, not from backend directory
 2. **CORS Issues**: Frontend must match allowed origins in `main.py` CORS middleware
 3. **Ranking Parse Failures**: If models don't follow format, fallback regex extracts any "Response X" patterns in order
-4. **Missing Metadata**: Metadata is ephemeral (not persisted), only available in API responses
+4. **Old Conversations**: Assistant messages saved before metadata persistence (Aug 2026) have no `metadata` field; the UI falls back to anonymous labels for them
 
 ## Future Enhancement Ideas
 
+See `MODERNIZATION.md` for the full prioritized list. Highlights:
+
+- Structured outputs (json_schema) for Stage 2 rankings instead of regex parsing
+- Token-level streaming for the Stage 3 chairman answer
+- Per-turn cost display in the UI (usage data is already captured and persisted)
 - Configurable council/chairman via UI instead of config file
-- Streaming responses instead of batch loading
+- Exclude each ranker's own response from its ballot (self-ranking bias)
 - Export conversations to markdown/PDF
-- Model performance analytics over time
-- Custom ranking criteria (not just accuracy/insight)
-- Support for reasoning models (o1, etc.) with special handling
 
 ## Testing Notes
 
-Use `test_openrouter.py` to verify API connectivity and test different model identifiers before adding to council. The script tests both streaming and non-streaming modes.
+- `uv run pytest` — unit tests for ranking parsing, aggregation, and storage (offline, no API key needed)
+- `uv run ruff check backend tests` — linting
+- `cd frontend && npm run lint && npm run build` — frontend checks
+- To try a new model identifier before adding it to the council, check its page on openrouter.ai (e.g. openrouter.ai/anthropic/claude-sonnet-5)
 
 ## Data Flow Summary
 
@@ -163,4 +177,6 @@ Return: {stage1, stage2, stage3, metadata}
 Frontend: Display with tabs + validation UI
 ```
 
-The entire flow is async/parallel where possible to minimize latency.
+The entire flow is async/parallel where possible to minimize latency. The frontend consumes
+the SSE endpoint, so each stage renders as soon as it completes rather than waiting for the
+whole flow.
