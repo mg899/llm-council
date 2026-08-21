@@ -3,10 +3,14 @@ import ReactMarkdown from 'react-markdown';
 import Stage1 from './Stage1';
 import Stage2 from './Stage2';
 import Stage3 from './Stage3';
+import TurnCost from './TurnCost';
 import './ChatInterface.css';
+
+const shortName = (model) => model?.split('/')[1] || model;
 
 export default function ChatInterface({
   conversation,
+  councilConfig,
   onSendMessage,
   isLoading,
 }) {
@@ -37,12 +41,32 @@ export default function ChatInterface({
     }
   };
 
+  const councilSummary = councilConfig && (
+    <div className="council-summary">
+      <div className="council-summary-row">
+        <span className="council-summary-label">Council</span>
+        <span>{councilConfig.council_models.map(shortName).join(' · ')}</span>
+      </div>
+      <div className="council-summary-row">
+        <span className="council-summary-label">Chairman</span>
+        <span>{shortName(councilConfig.chairman_model)}</span>
+      </div>
+      {councilConfig.reasoning_effort && (
+        <div className="council-summary-row">
+          <span className="council-summary-label">Effort</span>
+          <span>{councilConfig.reasoning_effort}</span>
+        </div>
+      )}
+    </div>
+  );
+
   if (!conversation) {
     return (
       <div className="chat-interface">
         <div className="empty-state">
           <h2>Welcome to LLM Council</h2>
           <p>Create a new conversation to get started</p>
+          {councilSummary}
         </div>
       </div>
     );
@@ -55,6 +79,7 @@ export default function ChatInterface({
           <div className="empty-state">
             <h2>Start a conversation</h2>
             <p>Ask a question to consult the LLM Council</p>
+            {councilSummary}
           </div>
         ) : (
           conversation.messages.map((msg, index) => (
@@ -104,6 +129,14 @@ export default function ChatInterface({
                     </div>
                   )}
                   {msg.stage3 && <Stage3 finalResponse={msg.stage3} />}
+
+                  {msg.error && (
+                    <div className="stage-error">
+                      <strong>Something went wrong:</strong> {msg.error}
+                    </div>
+                  )}
+
+                  <TurnCost message={msg} />
                 </div>
               )}
             </div>

@@ -161,3 +161,39 @@
   background: #ccc;
   border-color: #ccc;
 }
+
+/* Active council shown on the empty state, so you can confirm your .env */
+.council-summary {
+  display: inline-block;
+  margin-top: 20px;
+  padding: 12px 16px;
+  font-size: 13px;
+  text-align: left;
+  color: #555;
+  background: #f7f7f9;
+  border: 1px solid #e2e2e8;
+  border-radius: 8px;
+}
+
+.council-summary-row {
+  display: flex;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.council-summary-label {
+  min-width: 72px;
+  font-weight: 600;
+  color: #888;
+}
+
+/* Stream/model failures surfaced in the conversation instead of the console */
+.stage-error {
+  margin: 12px 0;
+  padding: 12px;
+  font-size: 14px;
+  color: #8a1f1f;
+  background: #fdf0f0;
+  border: 1px solid #f3caca;
+  border-radius: 6px;
+}

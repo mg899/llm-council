@@ -2,7 +2,7 @@
 
 ![llmcouncil](header.jpg)
 
-The idea of this repo is that instead of asking a question to your favorite LLM provider (e.g. OpenAI GPT 5.1, Google Gemini 3.0 Pro, Anthropic Claude Sonnet 4.5, xAI Grok 4, eg.c), you can group them into your "LLM Council". This repo is a simple, local web app that essentially looks like ChatGPT except it uses OpenRouter to send your query to multiple LLMs, it then asks them to review and rank each other's work, and finally a Chairman LLM produces the final response.
+The idea of this repo is that instead of asking a question to your favorite LLM provider (e.g. OpenAI GPT 5.6, Google Gemini 3.7 Flash, Anthropic Claude Opus 5, xAI Grok 4.6, etc.), you can group them into your "LLM Council". This repo is a simple, local web app that essentially looks like ChatGPT except it uses OpenRouter to send your query to multiple LLMs, it then asks them to review and rank each other's work, and finally a Chairman LLM produces the final response.
 
 In a bit more detail, here is what happens when you submit a query:
 
@@ -34,40 +34,46 @@ cd ..
 
 ### 2. Configure API Key
 
-Create a `.env` file in the project root (see `.env.example`):
+Create a `.env` file in the project root:
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-...
 ```
 
-The key can also come straight from the environment, under any of
-`OPENROUTER_API_KEY`, `openrouter_key`, or `OPENROUTER_KEY` — useful when a
-hosted environment injects it for you and you don't get to pick the name.
-
 Get your API key at [openrouter.ai](https://openrouter.ai/). Make sure to purchase the credits you need, or sign up for automatic top up.
 
 ### 3. Configure Models (Optional)
 
-Edit `backend/config.py` to customize the council:
+The defaults (in `backend/config.py`) are:
 
-```python
-COUNCIL_MODELS = [
-    "openai/gpt-5.1",
-    "google/gemini-3.1-pro-preview",
-    "anthropic/claude-sonnet-4.5",
-    "x-ai/grok-4.6",
-]
+| Role | Model |
+|---|---|
+| Council | `openai/gpt-5.6-sol` |
+| Council | `google/gemini-3.7-flash` |
+| Council | `anthropic/claude-opus-5` |
+| Council | `x-ai/grok-4.6` |
+| Chairman | `anthropic/claude-opus-5` |
+| Titles | `google/gemini-3.5-flash-lite` |
 
-CHAIRMAN_MODEL = "google/gemini-3.1-pro-preview"
+To change them, edit `.env` rather than the code:
+
+```bash
+COUNCIL_MODELS=openai/gpt-5.6-sol,google/gemini-3.7-flash,anthropic/claude-opus-5,x-ai/grok-4.6
+CHAIRMAN_MODEL=anthropic/claude-opus-5
+REASONING_EFFORT=high     # optional: low | medium | high | max
 ```
 
-Model identifiers get retired on OpenRouter, so check
-[the model list](https://openrouter.ai/models) if a council member starts
-failing.
+See `.env.example` for every available setting (ports, data directory,
+structured-output toggle). Browse [openrouter.ai/models](https://openrouter.ai/models)
+for model IDs.
+
+**A note on cost:** a council of four frontier models runs ~9 API calls per
+question (4 answers + 4 rankings + 1 synthesis). The UI shows the exact token
+count and dollar cost of every turn.
 
 ## Running the Application
 
-**Option 1: Use the start script**
+**Option 1: Use the start script** (verifies your setup, installs deps, runs both servers)
 ```bash
 ./start.sh
 ```
@@ -87,42 +93,19 @@ npm run dev
 
 Then open http://localhost:5173 in your browser.
 
-The frontend calls the API at a relative `/api` path and the Vite dev server
-proxies it through to the backend, so the two are same-origin and only the
-frontend port has to be reachable from a browser.
-
-**Option 3: Single port**
-
-Build the frontend once and let the backend serve it:
+## Development
 
 ```bash
-cd frontend && npm run build && cd ..
-uv run python -m backend.main
+uv run pytest                       # unit tests (offline, no API key needed)
+uv run ruff check backend tests     # lint
+cd frontend && npm run lint         # frontend lint
 ```
 
-The whole app is then on http://localhost:8001.
-
-## Running in a Container or Remote Sandbox
-
-Both servers bind `0.0.0.0` and the dev server accepts any `Host` header, so the
-app works unchanged behind a forwarded port or a tunnel. Forward the frontend
-port (5173), or use the single-port mode above and forward 8001.
-
-Ports come from the environment if you need to move them:
-
-```bash
-BACKEND_PORT=9001 FRONTEND_PORT=3000 ./start.sh
-```
-
-Outbound access to `openrouter.ai` is the only network requirement.
-
-If you serve the frontend from some other host *and* bypass the proxy, list that
-origin in `CORS_ORIGINS`. Going through the proxy, or using single-port mode,
-avoids CORS entirely.
+See `MODERNIZATION.md` for the state of the codebase and the improvement roadmap.
 
 ## Tech Stack
 
 - **Backend:** FastAPI (Python 3.10+), async httpx, OpenRouter API
-- **Frontend:** React + Vite, react-markdown for rendering
+- **Frontend:** React + Vite (dev server proxies `/api` to the backend), react-markdown for rendering
 - **Storage:** JSON files in `data/conversations/`
 - **Package Management:** uv for Python, npm for JavaScript

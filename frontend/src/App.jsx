@@ -4,23 +4,14 @@ import ChatInterface from './components/ChatInterface';
 import { api } from './api';
 import './App.css';
 
+const EMPTY_LOADING = { stage1: false, stage2: false, stage3: false };
+
 function App() {
   const [conversations, setConversations] = useState([]);
   const [currentConversationId, setCurrentConversationId] = useState(null);
   const [currentConversation, setCurrentConversation] = useState(null);
+  const [councilConfig, setCouncilConfig] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
-
-  // Load conversations on mount
-  useEffect(() => {
-    loadConversations();
-  }, []);
-
-  // Load conversation details when selected
-  useEffect(() => {
-    if (currentConversationId) {
-      loadConversation(currentConversationId);
-    }
-  }, [currentConversationId]);
 
   const loadConversations = async () => {
     try {
@@ -40,14 +31,29 @@ function App() {
     }
   };
 
+  // Load the conversation list and active council once on mount
+  useEffect(() => {
+    loadConversations();
+    api.getConfig().then(setCouncilConfig).catch((error) => {
+      console.error('Failed to load council config:', error);
+    });
+  }, []);
+
   const handleNewConversation = async () => {
     try {
       const newConv = await api.createConversation();
       setConversations([
-        { id: newConv.id, created_at: newConv.created_at, message_count: 0 },
+        {
+          id: newConv.id,
+          created_at: newConv.created_at,
+          title: newConv.title,
+          message_count: 0,
+        },
         ...conversations,
       ]);
       setCurrentConversationId(newConv.id);
+      // The API returns the full (empty) conversation, no refetch needed
+      setCurrentConversation(newConv);
     } catch (error) {
       console.error('Failed to create conversation:', error);
     }
@@ -55,6 +61,17 @@ function App() {
 
   const handleSelectConversation = (id) => {
     setCurrentConversationId(id);
+    loadConversation(id);
+  };
+
+  // Immutably merge fields into the last (in-flight assistant) message
+  const updateLastMessage = (update) => {
+    setCurrentConversation((prev) => {
+      const messages = [...prev.messages];
+      const lastMsg = messages[messages.length - 1];
+      messages[messages.length - 1] = { ...lastMsg, ...update(lastMsg) };
+      return { ...prev, messages };
+    });
   };
 
   const handleSendMessage = async (content) => {
@@ -76,11 +93,8 @@ function App() {
         stage2: null,
         stage3: null,
         metadata: null,
-        loading: {
-          stage1: false,
-          stage2: false,
-          stage3: false,
-        },
+        error: null,
+        loading: { ...EMPTY_LOADING },
       };
 
       // Add the partial assistant message
@@ -93,61 +107,56 @@ function App() {
       await api.sendMessageStream(currentConversationId, content, (eventType, event) => {
         switch (eventType) {
           case 'stage1_start':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.loading.stage1 = true;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              loading: { ...msg.loading, stage1: true },
+            }));
             break;
 
           case 'stage1_complete':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.stage1 = event.data;
-              lastMsg.loading.stage1 = false;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              stage1: event.data,
+              loading: { ...msg.loading, stage1: false },
+            }));
             break;
 
           case 'stage2_start':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.loading.stage2 = true;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              loading: { ...msg.loading, stage2: true },
+            }));
             break;
 
           case 'stage2_complete':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.stage2 = event.data;
-              lastMsg.metadata = event.metadata;
-              lastMsg.loading.stage2 = false;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              stage2: event.data,
+              metadata: event.metadata,
+              loading: { ...msg.loading, stage2: false },
+            }));
             break;
 
           case 'stage3_start':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.loading.stage3 = true;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              stage3: { model: event.model, response: '', streaming: true },
+              loading: { ...msg.loading, stage3: true },
+            }));
+            break;
+
+          case 'stage3_delta':
+            // Append streamed text; the spinner gives way to live output
+            updateLastMessage((msg) => ({
+              stage3: {
+                model: msg.stage3?.model,
+                response: (msg.stage3?.response || '') + event.text,
+                streaming: true,
+              },
+              loading: { ...msg.loading, stage3: false },
+            }));
             break;
 
           case 'stage3_complete':
-            setCurrentConversation((prev) => {
-              const messages = [...prev.messages];
-              const lastMsg = messages[messages.length - 1];
-              lastMsg.stage3 = event.data;
-              lastMsg.loading.stage3 = false;
-              return { ...prev, messages };
-            });
+            updateLastMessage((msg) => ({
+              stage3: event.data,
+              loading: { ...msg.loading, stage3: false },
+            }));
             break;
 
           case 'title_complete':
@@ -163,6 +172,10 @@ function App() {
 
           case 'error':
             console.error('Stream error:', event.message);
+            updateLastMessage(() => ({
+              error: event.message,
+              loading: { ...EMPTY_LOADING },
+            }));
             setIsLoading(false);
             break;
 
@@ -172,10 +185,10 @@ function App() {
       });
     } catch (error) {
       console.error('Failed to send message:', error);
-      // Remove optimistic messages on error
-      setCurrentConversation((prev) => ({
-        ...prev,
-        messages: prev.messages.slice(0, -2),
+      // Surface the failure on the pending assistant message
+      updateLastMessage(() => ({
+        error: error.message || 'Request failed',
+        loading: { ...EMPTY_LOADING },
       }));
       setIsLoading(false);
     }
@@ -191,6 +204,7 @@ function App() {
       />
       <ChatInterface
         conversation={currentConversation}
+        councilConfig={councilConfig}
         onSendMessage={handleSendMessage}
         isLoading={isLoading}
       />

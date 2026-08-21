@@ -1,24 +1,41 @@
 /**
  * API client for the LLM Council backend.
+ *
+ * Requests go to relative /api paths, which the Vite dev server proxies to the
+ * backend (see vite.config.js). Set VITE_API_BASE to talk to a backend
+ * directly, e.g. VITE_API_BASE=http://127.0.0.1:8001.
  */
 
-// Same-origin by default: requests go to /api/... on whatever host serves this
-// page, and are forwarded to the backend by the Vite dev-server proxy (see
-// vite.config.js) or served directly by the backend when it hosts the built
-// bundle. That keeps the app working from a container or a forwarded port,
-// where 'localhost' would mean the viewer's machine. Point VITE_API_BASE at an
-// absolute URL to talk to a backend elsewhere.
-const API_BASE = import.meta.env.VITE_API_BASE ?? '';
+const API_BASE = import.meta.env.VITE_API_BASE || '';
+
+async function request(path, options) {
+  const response = await fetch(`${API_BASE}${path}`, options);
+  if (!response.ok) {
+    throw new Error(`${options?.method || 'GET'} ${path} failed (${response.status})`);
+  }
+  return response;
+}
+
+const jsonPost = (body) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
 
 export const api = {
+  /**
+   * Get the active council configuration (models, chairman).
+   */
+  async getConfig() {
+    const response = await request('/api/config');
+    return response.json();
+  },
+
   /**
    * List all conversations.
    */
   async listConversations() {
-    const response = await fetch(`${API_BASE}/api/conversations`);
-    if (!response.ok) {
-      throw new Error('Failed to list conversations');
-    }
+    const response = await request('/api/conversations');
     return response.json();
   },
 
@@ -26,16 +43,7 @@ export const api = {
    * Create a new conversation.
    */
   async createConversation() {
-    const response = await fetch(`${API_BASE}/api/conversations`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({}),
-    });
-    if (!response.ok) {
-      throw new Error('Failed to create conversation');
-    }
+    const response = await request('/api/conversations', jsonPost({}));
     return response.json();
   },
 
@@ -43,32 +51,18 @@ export const api = {
    * Get a specific conversation.
    */
   async getConversation(conversationId) {
-    const response = await fetch(
-      `${API_BASE}/api/conversations/${conversationId}`
-    );
-    if (!response.ok) {
-      throw new Error('Failed to get conversation');
-    }
+    const response = await request(`/api/conversations/${conversationId}`);
     return response.json();
   },
 
   /**
-   * Send a message in a conversation.
+   * Send a message and wait for the whole council run to finish.
    */
   async sendMessage(conversationId, content) {
-    const response = await fetch(
-      `${API_BASE}/api/conversations/${conversationId}/message`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ content }),
-      }
+    const response = await request(
+      `/api/conversations/${conversationId}/message`,
+      jsonPost({ content })
     );
-    if (!response.ok) {
-      throw new Error('Failed to send message');
-    }
     return response.json();
   },
 
@@ -80,42 +74,47 @@ export const api = {
    * @returns {Promise<void>}
    */
   async sendMessageStream(conversationId, content, onEvent) {
-    const response = await fetch(
-      `${API_BASE}/api/conversations/${conversationId}/message/stream`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ content }),
-      }
+    const response = await request(
+      `/api/conversations/${conversationId}/message/stream`,
+      jsonPost({ content })
     );
-
-    if (!response.ok) {
-      throw new Error('Failed to send message');
-    }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
+    // Events can arrive split across network chunks, so buffer partial lines
+    // between reads instead of parsing each chunk independently.
+    let buffer = '';
+
+    const handleLine = (line) => {
+      if (line.startsWith('data: ')) {
+        const data = line.slice(6);
+        try {
+          const event = JSON.parse(data);
+          onEvent(event.type, event);
+        } catch (e) {
+          console.error('Failed to parse SSE event:', e);
+        }
+      }
+    };
 
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
 
-      const chunk = decoder.decode(value);
-      const lines = chunk.split('\n');
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split('\n');
+      buffer = lines.pop(); // keep the trailing partial line for the next chunk
 
       for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const data = line.slice(6);
-          try {
-            const event = JSON.parse(data);
-            onEvent(event.type, event);
-          } catch (e) {
-            console.error('Failed to parse SSE event:', e);
-          }
-        }
+        handleLine(line);
       }
+    }
+
+    // Flush whatever remains after the stream ends
+    buffer += decoder.decode();
+    if (buffer) {
+      handleLine(buffer);
     }
   },
 };
