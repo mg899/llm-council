@@ -3,6 +3,7 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import List, Dict, Any
 import uuid
@@ -10,14 +11,19 @@ import json
 import asyncio
 
 from . import storage
+from .config import BACKEND_HOST, BACKEND_PORT, CORS_ORIGINS, PROJECT_ROOT
 from .council import run_full_council, generate_conversation_title, stage1_collect_responses, stage2_collect_rankings, stage3_synthesize_final, calculate_aggregate_rankings
 
 app = FastAPI(title="LLM Council API")
 
-# Enable CORS for local development
+# CORS. The frontend normally talks to the backend same-origin (through the
+# Vite dev-server proxy, or from the built bundle served below), so this only
+# matters when the two are addressed separately. Any localhost/127.0.0.1 port is
+# allowed for local work; set CORS_ORIGINS for anything else.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_origins=["http://localhost:5173", "http://localhost:3000"] + CORS_ORIGINS,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -50,8 +56,8 @@ class Conversation(BaseModel):
     messages: List[Dict[str, Any]]
 
 
-@app.get("/")
-async def root():
+@app.get("/api/health")
+async def health():
     """Health check endpoint."""
     return {"status": "ok", "service": "LLM Council API"}
 
@@ -190,10 +196,26 @@ async def send_message_stream(conversation_id: str, request: SendMessageRequest)
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
+            # Stops reverse proxies from buffering the per-stage events
+            "X-Accel-Buffering": "no",
         }
     )
 
 
+# Serve the production frontend build, if there is one, so a single port serves
+# both the API and the UI (`cd frontend && npm run build`). Registered last so
+# the API routes above take precedence.
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+
+if FRONTEND_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
+else:
+    @app.get("/")
+    async def root():
+        """Health check endpoint."""
+        return {"status": "ok", "service": "LLM Council API"}
+
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8001)
+    uvicorn.run(app, host=BACKEND_HOST, port=BACKEND_PORT)

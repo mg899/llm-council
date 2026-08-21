@@ -13,8 +13,14 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 **`config.py`**
 - Contains `COUNCIL_MODELS` (list of OpenRouter model identifiers)
 - Contains `CHAIRMAN_MODEL` (model that synthesizes final answer)
-- Uses environment variable `OPENROUTER_API_KEY` from `.env`
-- Backend runs on **port 8001** (NOT 8000 - user had another app on 8000)
+- Reads the API key from the first of `OPENROUTER_API_KEY`, `openrouter_key`, or
+  `OPENROUTER_KEY` that is set (env or `.env`), since hosted environments pick
+  their own variable name
+- `PROJECT_ROOT` anchors `.env` and `DATA_DIR` to the repo, so the backend can be
+  started from any working directory
+- Backend runs on **port 8001** (NOT 8000 - user had another app on 8000),
+  overridable via `BACKEND_PORT`; binds `BACKEND_HOST` (default `0.0.0.0`) so it
+  is reachable from outside a container
 
 **`openrouter.py`**
 - `query_model()`: Single async model query
@@ -41,9 +47,16 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 - Note: metadata (label_to_model, aggregate_rankings) is NOT persisted to storage, only returned via API
 
 **`main.py`**
-- FastAPI app with CORS enabled for localhost:5173 and localhost:3000
+- FastAPI app with CORS for localhost:5173/3000 plus any localhost port (regex)
+  and anything in `CORS_ORIGINS`
+- Health check is `/api/health` (kept under `/api` so it survives the static
+  mount below); `/` is only a health route when there is no frontend build
 - POST `/api/conversations/{id}/message` returns metadata in addition to stages
 - Metadata includes: label_to_model mapping and aggregate_rankings
+- SSE responses set `X-Accel-Buffering: no` so intermediate proxies don't buffer
+  the per-stage events
+- If `frontend/dist` exists it is mounted at `/`, giving a single-port mode where
+  the backend serves both API and UI. Registered last so API routes win.
 
 ### Frontend Structure (`frontend/src/`)
 
@@ -115,15 +128,30 @@ This strict format allows reliable parsing while still getting thoughtful evalua
 All backend modules use relative imports (e.g., `from .config import ...`) not absolute imports. This is critical for Python's module system to work correctly when running as `python -m backend.main`.
 
 ### Port Configuration
-- Backend: 8001 (changed from 8000 to avoid conflict)
-- Frontend: 5173 (Vite default)
-- Update both `backend/main.py` and `frontend/src/api.js` if changing
+- Backend: 8001 (changed from 8000 to avoid conflict), override `BACKEND_PORT`
+- Frontend: 5173 (Vite default), override `FRONTEND_PORT`
+- Both are read from the environment by `backend/config.py` and
+  `frontend/vite.config.js`; no source edits needed to move them
+
+### Same-Origin API Access
+`frontend/src/api.js` uses a **relative** base (`VITE_API_BASE ?? ''`), and
+`vite.config.js` proxies `/api` to `http://127.0.0.1:$BACKEND_PORT`. This
+matters outside localhost: a hardcoded `http://localhost:8001` resolves to the
+*viewer's* machine, which breaks whenever the app runs in a container or behind
+a forwarded port. The dev server also uses `host: true` and
+`allowedHosts: true`, since Vite 7 otherwise rejects unfamiliar `Host` headers.
 
 ### Markdown Rendering
 All ReactMarkdown components must be wrapped in `<div className="markdown-content">` for proper spacing. This class is defined globally in `index.css`.
 
 ### Model Configuration
 Models are hardcoded in `backend/config.py`. Chairman can be same or different from council members. The current default is Gemini as chairman per user preference.
+
+OpenRouter retires model IDs, and a dead ID just fails that member (a dead
+*chairman* kills Stage 3). `google/gemini-3-pro-preview` and `x-ai/grok-4` were
+both gone by Aug 2026 and were moved to `google/gemini-3.1-pro-preview` and
+`x-ai/grok-4.6`. Check `https://openrouter.ai/api/v1/models` before changing
+these.
 
 ## Common Gotchas
 

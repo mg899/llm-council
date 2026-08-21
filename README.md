@@ -34,11 +34,15 @@ cd ..
 
 ### 2. Configure API Key
 
-Create a `.env` file in the project root:
+Create a `.env` file in the project root (see `.env.example`):
 
 ```bash
 OPENROUTER_API_KEY=sk-or-v1-...
 ```
+
+The key can also come straight from the environment, under any of
+`OPENROUTER_API_KEY`, `openrouter_key`, or `OPENROUTER_KEY` — useful when a
+hosted environment injects it for you and you don't get to pick the name.
 
 Get your API key at [openrouter.ai](https://openrouter.ai/). Make sure to purchase the credits you need, or sign up for automatic top up.
 
@@ -49,13 +53,17 @@ Edit `backend/config.py` to customize the council:
 ```python
 COUNCIL_MODELS = [
     "openai/gpt-5.1",
-    "google/gemini-3-pro-preview",
+    "google/gemini-3.1-pro-preview",
     "anthropic/claude-sonnet-4.5",
-    "x-ai/grok-4",
+    "x-ai/grok-4.6",
 ]
 
-CHAIRMAN_MODEL = "google/gemini-3-pro-preview"
+CHAIRMAN_MODEL = "google/gemini-3.1-pro-preview"
 ```
+
+Model identifiers get retired on OpenRouter, so check
+[the model list](https://openrouter.ai/models) if a council member starts
+failing.
 
 ## Running the Application
 
@@ -78,6 +86,39 @@ npm run dev
 ```
 
 Then open http://localhost:5173 in your browser.
+
+The frontend calls the API at a relative `/api` path and the Vite dev server
+proxies it through to the backend, so the two are same-origin and only the
+frontend port has to be reachable from a browser.
+
+**Option 3: Single port**
+
+Build the frontend once and let the backend serve it:
+
+```bash
+cd frontend && npm run build && cd ..
+uv run python -m backend.main
+```
+
+The whole app is then on http://localhost:8001.
+
+## Running in a Container or Remote Sandbox
+
+Both servers bind `0.0.0.0` and the dev server accepts any `Host` header, so the
+app works unchanged behind a forwarded port or a tunnel. Forward the frontend
+port (5173), or use the single-port mode above and forward 8001.
+
+Ports come from the environment if you need to move them:
+
+```bash
+BACKEND_PORT=9001 FRONTEND_PORT=3000 ./start.sh
+```
+
+Outbound access to `openrouter.ai` is the only network requirement.
+
+If you serve the frontend from some other host *and* bypass the proxy, list that
+origin in `CORS_ORIGINS`. Going through the proxy, or using single-port mode,
+avoids CORS entirely.
 
 ## Tech Stack
 
