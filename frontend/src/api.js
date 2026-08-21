@@ -1,18 +1,41 @@
 /**
  * API client for the LLM Council backend.
+ *
+ * Requests go to relative /api paths, which the Vite dev server proxies to the
+ * backend (see vite.config.js). Set VITE_API_BASE to talk to a backend
+ * directly, e.g. VITE_API_BASE=http://127.0.0.1:8001.
  */
 
-const API_BASE = 'http://localhost:8001';
+const API_BASE = import.meta.env.VITE_API_BASE || '';
+
+async function request(path, options) {
+  const response = await fetch(`${API_BASE}${path}`, options);
+  if (!response.ok) {
+    throw new Error(`${options?.method || 'GET'} ${path} failed (${response.status})`);
+  }
+  return response;
+}
+
+const jsonPost = (body) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
 
 export const api = {
+  /**
+   * Get the active council configuration (models, chairman).
+   */
+  async getConfig() {
+    const response = await request('/api/config');
+    return response.json();
+  },
+
   /**
    * List all conversations.
    */
   async listConversations() {
-    const response = await fetch(`${API_BASE}/api/conversations`);
-    if (!response.ok) {
-      throw new Error('Failed to list conversations');
-    }
+    const response = await request('/api/conversations');
     return response.json();
   },
 
@@ -20,16 +43,7 @@ export const api = {
    * Create a new conversation.
    */
   async createConversation() {
-    const response = await fetch(`${API_BASE}/api/conversations`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({}),
-    });
-    if (!response.ok) {
-      throw new Error('Failed to create conversation');
-    }
+    const response = await request('/api/conversations', jsonPost({}));
     return response.json();
   },
 
@@ -37,32 +51,18 @@ export const api = {
    * Get a specific conversation.
    */
   async getConversation(conversationId) {
-    const response = await fetch(
-      `${API_BASE}/api/conversations/${conversationId}`
-    );
-    if (!response.ok) {
-      throw new Error('Failed to get conversation');
-    }
+    const response = await request(`/api/conversations/${conversationId}`);
     return response.json();
   },
 
   /**
-   * Send a message in a conversation.
+   * Send a message and wait for the whole council run to finish.
    */
   async sendMessage(conversationId, content) {
-    const response = await fetch(
-      `${API_BASE}/api/conversations/${conversationId}/message`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ content }),
-      }
+    const response = await request(
+      `/api/conversations/${conversationId}/message`,
+      jsonPost({ content })
     );
-    if (!response.ok) {
-      throw new Error('Failed to send message');
-    }
     return response.json();
   },
 
@@ -74,20 +74,10 @@ export const api = {
    * @returns {Promise<void>}
    */
   async sendMessageStream(conversationId, content, onEvent) {
-    const response = await fetch(
-      `${API_BASE}/api/conversations/${conversationId}/message/stream`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ content }),
-      }
+    const response = await request(
+      `/api/conversations/${conversationId}/message/stream`,
+      jsonPost({ content })
     );
-
-    if (!response.ok) {
-      throw new Error('Failed to send message');
-    }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();

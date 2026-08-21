@@ -2,7 +2,7 @@
 
 ![llmcouncil](header.jpg)
 
-The idea of this repo is that instead of asking a question to your favorite LLM provider (e.g. OpenAI GPT 5.6, Google Gemini 3.1 Pro, Anthropic Claude Sonnet 5, xAI Grok 4.6, etc.), you can group them into your "LLM Council". This repo is a simple, local web app that essentially looks like ChatGPT except it uses OpenRouter to send your query to multiple LLMs, it then asks them to review and rank each other's work, and finally a Chairman LLM produces the final response.
+The idea of this repo is that instead of asking a question to your favorite LLM provider (e.g. OpenAI GPT 5.6, Google Gemini 3.7 Flash, Anthropic Claude Opus 5, xAI Grok 4.6, etc.), you can group them into your "LLM Council". This repo is a simple, local web app that essentially looks like ChatGPT except it uses OpenRouter to send your query to multiple LLMs, it then asks them to review and rank each other's work, and finally a Chairman LLM produces the final response.
 
 In a bit more detail, here is what happens when you submit a query:
 
@@ -44,22 +44,36 @@ Get your API key at [openrouter.ai](https://openrouter.ai/). Make sure to purcha
 
 ### 3. Configure Models (Optional)
 
-Edit `backend/config.py` to customize the council:
+The defaults (in `backend/config.py`) are:
 
-```python
-COUNCIL_MODELS = [
-    "openai/gpt-5.6-sol",
-    "google/gemini-3.1-pro-preview",
-    "anthropic/claude-sonnet-5",
-    "x-ai/grok-4.6",
-]
+| Role | Model |
+|---|---|
+| Council | `openai/gpt-5.6-sol` |
+| Council | `google/gemini-3.7-flash` |
+| Council | `anthropic/claude-opus-5` |
+| Council | `x-ai/grok-4.6` |
+| Chairman | `anthropic/claude-opus-5` |
+| Titles | `google/gemini-3.5-flash-lite` |
 
-CHAIRMAN_MODEL = "google/gemini-3.1-pro-preview"
+To change them, edit `.env` rather than the code:
+
+```bash
+COUNCIL_MODELS=openai/gpt-5.6-sol,google/gemini-3.7-flash,anthropic/claude-opus-5,x-ai/grok-4.6
+CHAIRMAN_MODEL=anthropic/claude-opus-5
+REASONING_EFFORT=high     # optional: low | medium | high | max
 ```
+
+See `.env.example` for every available setting (ports, data directory,
+structured-output toggle). Browse [openrouter.ai/models](https://openrouter.ai/models)
+for model IDs.
+
+**A note on cost:** a council of four frontier models runs ~9 API calls per
+question (4 answers + 4 rankings + 1 synthesis). The UI shows the exact token
+count and dollar cost of every turn.
 
 ## Running the Application
 
-**Option 1: Use the start script**
+**Option 1: Use the start script** (verifies your setup, installs deps, runs both servers)
 ```bash
 ./start.sh
 ```
@@ -92,6 +106,6 @@ See `MODERNIZATION.md` for the state of the codebase and the improvement roadmap
 ## Tech Stack
 
 - **Backend:** FastAPI (Python 3.10+), async httpx, OpenRouter API
-- **Frontend:** React + Vite, react-markdown for rendering
+- **Frontend:** React + Vite (dev server proxies `/api` to the backend), react-markdown for rendering
 - **Storage:** JSON files in `data/conversations/`
 - **Package Management:** uv for Python, npm for JavaScript

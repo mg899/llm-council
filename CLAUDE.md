@@ -11,11 +11,14 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 ### Backend Structure (`backend/`)
 
 **`config.py`**
-- Contains `COUNCIL_MODELS` (list of OpenRouter model identifiers)
-- Contains `CHAIRMAN_MODEL` (model that synthesizes final answer)
-- Contains `TITLE_MODEL` (fast/cheap model for conversation titles)
-- Uses environment variable `OPENROUTER_API_KEY` from `.env`
-- Backend runs on **port 8001** (NOT 8000 - user had another app on 8000)
+- Every setting is overridable from `.env` — see `.env.example`. Defaults live here.
+- `COUNCIL_MODELS` (comma-separated in env), `CHAIRMAN_MODEL`, `TITLE_MODEL`
+- `REASONING_EFFORT` (optional low/medium/high/max, unset = provider default)
+- `USE_STRUCTURED_RANKINGS` (default true; Stage 2 asks for JSON, falls back to text parsing)
+- `OPENROUTER_API_URL` (override to point at a mock server for offline testing)
+- `HOST`/`PORT` — defaults to **127.0.0.1:8001** (loopback, not 0.0.0.0; port 8000 was taken)
+- `validate()` raises `ConfigError` with setup instructions when the API key is missing;
+  called at app startup and by `__main__` before uvicorn boots
 
 **`openrouter.py`**
 - `query_model()`: Single async model query
@@ -24,18 +27,29 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 - Shared pooled `httpx.AsyncClient` (module-level, closed via FastAPI lifespan) — do not create per-request clients
 - Retries transient failures (408/429/5xx, timeouts) up to 2 times with exponential backoff
 - Read timeout is 300s to accommodate reasoning models; title generation passes a 30s override
+- `stream_model()`: async generator yielding `{'type':'delta','text':...}` chunks then one
+  `{'type':'done','result':...}`; skips OpenRouter's `: OPENROUTER PROCESSING` keep-alives,
+  and only retries while nothing has been emitted downstream
+- `_build_payload()` centralizes usage accounting, reasoning effort, and response_format
 - Graceful degradation: returns None on failure, continues with successful responses
 
 **`council.py`** - The Core Logic
 - `stage1_collect_responses()`: Parallel queries to all council models
 - `stage2_collect_rankings()`:
+  - Only polls models that answered Stage 1 — re-querying a model that just burned its
+    retries stalls the stage for no ballots in return
+  - Requests a `json_schema` response (`RANKING_RESPONSE_FORMAT`) when structured rankings
+    are on; `parse_structured_ranking()` handles it, regex parsing is the fallback
   - Anonymizes responses as "Response A, B, C, etc."
   - Creates `label_to_model` mapping for de-anonymization
   - Prompts models to evaluate and rank (with strict format requirements)
   - Returns tuple: (rankings_list, label_to_model_dict)
   - Each ranking includes both raw text and `parsed_ranking` list
 - `stage3_synthesize_final()`: Chairman synthesizes from all responses + rankings
-- `parse_ranking_from_text()`: Extracts "FINAL RANKING:" section, handles both numbered lists and plain format
+- `parse_ranking_from_text()`: Extracts "FINAL RANKING:" section, handles numbered lists,
+  bold labels, and plain format; normalizes bare letters and drops duplicate labels
+- `stream_stage3_synthesis()`: streaming twin of `stage3_synthesize_final()`, sharing one
+  prompt builder (`_build_chairman_prompt`)
 - `calculate_aggregate_rankings()`: Computes average rank position across all peer evaluations
 
 **`storage.py`**
@@ -51,6 +65,10 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 - POST `/api/conversations/{id}/message` runs all stages and returns them in one response
 - POST `/api/conversations/{id}/message/stream` is what the frontend uses: Server-Sent Events
   emitting stageN_start/stageN_complete/title_complete/complete/error events as stages finish
+- Stage 3 additionally emits `stage3_delta` events (token-level streaming); `stage3_start`
+  carries the chairman model so the UI can label the answer before text arrives
+- GET `/api/config` exposes the active council so the UI can display it
+- Emits an `error` event when every council model fails, instead of a silent empty run
 - Metadata includes: label_to_model mapping and aggregate_rankings
 
 ### Frontend Structure (`frontend/src/`)
@@ -58,7 +76,9 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 **`App.jsx`**
 - Main orchestration: manages conversations list and current conversation
 - Consumes the SSE stream via `api.sendMessageStream()` and progressively fills in the
-  in-flight assistant message as stage events arrive (immutable state updates only)
+  in-flight assistant message as stage events arrive (immutable updates via `updateLastMessage`)
+- Accumulates `stage3_delta` text so the chairman's answer types out live
+- Fetches `/api/config` on mount to show the active council on the empty state
 - Metadata arrives with the stage2_complete event and is also persisted by the backend
 
 **`components/ChatInterface.jsx`**
@@ -77,8 +97,13 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 - Aggregate rankings shown with average position and vote count
 - Explanatory text clarifies that boldface model names are for readability only
 
+**`components/TurnCost.jsx`**
+- Sums `usage` across every stage of a turn into a `$cost / tokens / calls` badge
+- Expands into a per-stage, per-model table
+
 **`components/Stage3.jsx`**
 - Final synthesized answer from chairman
+- Renders a blinking caret while `finalResponse.streaming` is true
 - Green-tinted background (#f0fff0) to highlight conclusion
 
 **Styling (`*.css`)**
@@ -89,16 +114,18 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 
 ## Key Design Decisions
 
-### Stage 2 Prompt Format
-The Stage 2 prompt is very specific to ensure parseable output:
-```
-1. Evaluate each response individually first
-2. Provide "FINAL RANKING:" header
-3. Numbered list format: "1. Response C", "2. Response A", etc.
-4. No additional text after ranking section
-```
+### Stage 2 Output Format
+Two paths, both ending in a `parsed_ranking` list:
 
-This strict format allows reliable parsing while still getting thoughtful evaluations.
+1. **Structured (default).** The request carries a `json_schema` response format and the model
+   returns `{"evaluation": "...", "ranking": ["Response C", ...]}`. The UI shows the
+   `evaluation` prose, never the raw JSON envelope.
+2. **Text fallback.** With `USE_STRUCTURED_RANKINGS=false`, or when a model ignores the schema,
+   the prompt asks for a `FINAL RANKING:` section as a numbered list and the regex parser
+   handles it.
+
+Parsing normalizes bare letters (`"A"` → `"Response A"`) and drops duplicate labels, so a
+sloppy ballot degrades to a partial one rather than corrupting the aggregate.
 
 ### De-anonymization Strategy
 - Models receive: "Response A", "Response B", etc.
@@ -124,15 +151,21 @@ This strict format allows reliable parsing while still getting thoughtful evalua
 All backend modules use relative imports (e.g., `from .config import ...`) not absolute imports. This is critical for Python's module system to work correctly when running as `python -m backend.main`.
 
 ### Port Configuration
-- Backend: 8001 (changed from 8000 to avoid conflict)
+- Backend: 8001 (changed from 8000 to avoid conflict) — set `PORT` in `.env` to change
 - Frontend: 5173 (Vite default)
-- Update both `backend/main.py` and `frontend/src/api.js` if changing
+- The Vite dev server proxies `/api` to the backend, so the frontend uses relative URLs.
+  `start.sh` passes `VITE_BACKEND_URL` through automatically; `VITE_API_BASE` bypasses the
+  proxy if you want the browser to hit the backend directly.
 
 ### Markdown Rendering
 All ReactMarkdown components must be wrapped in `<div className="markdown-content">` for proper spacing. This class is defined globally in `index.css`.
 
 ### Model Configuration
-Models are hardcoded in `backend/config.py`. Chairman can be same or different from council members. The current default is Gemini as chairman per user preference.
+Defaults live in `backend/config.py` and are overridable via `.env` (no code edit needed to
+swap the council). Chairman can be the same as, or different from, council members. Current
+default: Claude Opus 5 as chairman and on the council, Gemini 3.7 Flash for the Google seat
+(Flash overtook 3.1 Pro on intelligence/coding/agentic benchmarks), `gemini-3.5-flash-lite`
+for titles.
 
 ## Common Gotchas
 
@@ -143,21 +176,40 @@ Models are hardcoded in `backend/config.py`. Chairman can be same or different f
 
 ## Future Enhancement Ideas
 
-See `MODERNIZATION.md` for the full prioritized list. Highlights:
+See `MODERNIZATION.md` for the full prioritized list. Still open:
 
-- Structured outputs (json_schema) for Stage 2 rankings instead of regex parsing
-- Token-level streaming for the Stage 3 chairman answer
-- Per-turn cost display in the UI (usage data is already captured and persisted)
-- Configurable council/chairman via UI instead of config file
 - Exclude each ranker's own response from its ballot (self-ranking bias)
+- Decide on multi-turn: the input hides after one exchange and council prompts ignore history,
+  so conversations are single-shot by design
+- Configurable council/chairman from the UI (the `/api/config` endpoint is the read half)
 - Export conversations to markdown/PDF
+- CI workflow; TypeScript on the frontend
+
+Done in Aug 2026: structured Stage 2 outputs, Stage 3 token streaming, per-turn cost display,
+env-driven configuration.
 
 ## Testing Notes
 
 - `uv run pytest` — unit tests for ranking parsing, aggregation, and storage (offline, no API key needed)
 - `uv run ruff check backend tests` — linting
 - `cd frontend && npm run lint && npm run build` — frontend checks
-- To try a new model identifier before adding it to the council, check its page on openrouter.ai (e.g. openrouter.ai/anthropic/claude-sonnet-5)
+- To try a new model identifier before adding it to the council, check its page on openrouter.ai (e.g. openrouter.ai/anthropic/claude-opus-5)
+
+### Offline end-to-end testing
+
+`OPENROUTER_API_URL` makes the whole flow testable with no API key and no network. Point it at
+a small FastAPI mock that returns canned completions (branch on the prompt text to serve Stage
+1 / Stage 2 / chairman / title content, honor `stream: true` with SSE chunks, and return a
+`usage` block), then:
+
+```bash
+OPENROUTER_API_KEY=test OPENROUTER_API_URL=http://127.0.0.1:8899/v1/chat/completions \
+  DATA_DIR=/tmp/council-test PORT=8011 uv run python -m backend.main
+```
+
+Driving `POST /api/conversations/{id}/message/stream` with curl then exercises streaming,
+structured rankings, cost accounting, and persistence in one shot. Add a model that always
+returns 500 to the council to verify graceful degradation.
 
 ## Data Flow Summary
 

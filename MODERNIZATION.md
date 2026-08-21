@@ -1,137 +1,126 @@
 # Modernization Review — August 2026
 
-A full pass over the project: what was updated now, and a prioritized list of what's worth
-doing next. The 3-stage council design and the anonymized peer review are untouched — they're
-the point of the app and they work.
+A full pass over the project, in two rounds. The 3-stage council design and the anonymized
+peer review are untouched — they're the point of the app and they work.
 
-## 1. What changed in this pass
+## Round 2: current council + runtime configuration
 
-### Council models (verified against the live OpenRouter catalog, Aug 2026)
+### Models
 
-| Role | Before (Nov 2025) | After | Notes |
-|---|---|---|---|
-| Council | `openai/gpt-5.1` | `openai/gpt-5.6-sol` | OpenAI flagship tier, released Jul 2026 |
-| Council | `google/gemini-3-pro-preview` | `google/gemini-3.1-pro-preview` | Feb 2026, $2/$12 per M tokens |
-| Council | `anthropic/claude-sonnet-4.5` | `anthropic/claude-sonnet-5` | Jun 2026, $2/$10 per M tokens |
-| Council | `x-ai/grok-4` | `x-ai/grok-4.6` | Aug 2026, $2/$6 per M tokens |
-| Chairman | `google/gemini-3-pro-preview` | `google/gemini-3.1-pro-preview` | kept Gemini per existing preference |
-| Titles | `google/gemini-2.5-flash` (hardcoded) | `google/gemini-3.5-flash` via `TITLE_MODEL` | now configurable in `config.py` |
+| Role | Model | Why |
+|---|---|---|
+| Council | `openai/gpt-5.6-sol` | OpenAI's flagship tier (Jul 2026) |
+| Council | `google/gemini-3.7-flash` | Aug 13 release; Flash now beats 3.1 Pro on intelligence (56 vs 48), coding (76 vs 69) and agentic (45 vs 23), at $0.375/$1.875 per M tokens |
+| Council | `anthropic/claude-opus-5` | Top of the Artificial Analysis intelligence index (63) |
+| Council | `x-ai/grok-4.6` | Aug 12 release, $2/$6 per M tokens |
+| Chairman | `anthropic/claude-opus-5` | Synthesis is the quality-critical step |
+| Titles | `google/gemini-3.5-flash-lite` | Trivial 5-word task, so the cheapest sane option |
 
-Swaps worth considering, listed in `config.py`: `anthropic/claude-opus-5` for maximum quality
-($5/$25), `openai/gpt-5.6-terra` to save money, `deepseek/deepseek-v4-pro` or
-`moonshotai/kimi-k2.6` for open-weight diversity on the council.
+Alternates are listed in `backend/config.py`; swap them in `.env` without touching code.
 
-### Efficiency and robustness fixes (implemented)
+### Everything is configurable from `.env`
 
-- **Shared pooled HTTP client.** Previously every model call created a fresh
-  `httpx.AsyncClient` — a new TCP+TLS handshake for each of the ~10 requests per council turn.
-  Now one client with keep-alive connections serves all requests, closed cleanly via FastAPI
-  lifespan.
-- **Retries with backoff.** Transient failures (408/429/5xx, timeouts, transport errors) retry
-  up to 2 times with exponential backoff instead of instantly knocking a model off the council.
-- **Timeouts fit reasoning models.** Read timeout raised 120s → 300s (frontier models can think
-  for minutes on hard prompts); connect timeout separated at 10s so a dead network still fails
-  fast.
-- **Cost/usage tracking groundwork.** Every OpenRouter call now requests usage accounting
-  (`usage: {include: true}`); token counts and dollar cost are logged per call and stored with
-  each stage result in the conversation JSON.
-- **Stage-2 metadata persisted.** `label_to_model` and aggregate rankings used to be ephemeral —
-  reload the app and old conversations lost model attribution in Stage 2. They're now saved with
-  each assistant message (conversations saved before this change will still lack them).
-- **Atomic conversation writes.** Saves go to a temp file then `os.replace`, so a crash mid-write
-  can't corrupt a conversation. Corrupt/foreign files are skipped (with a warning) instead of
-  breaking the whole conversation list.
-- **Fixed a real SSE parsing bug.** The frontend parsed each network chunk independently; an
-  event split across chunks (large Stage 1 payloads almost always are) failed to parse and was
-  silently dropped, leaving stages stuck loading. The stream reader now buffers partial lines and
-  decodes multi-byte characters safely.
-- **React state fixed.** Stream event handlers mutated message objects held in state (breaks
-  under StrictMode); now immutable updates. Selecting/creating conversations fetches in event
-  handlers instead of effects; creating no longer triggers a redundant refetch.
-- **Logging instead of prints**, timezone-aware timestamps instead of the deprecated
-  `datetime.utcnow()`, dead `main.py` scaffolding removed, `.env.example` added.
+`COUNCIL_MODELS`, `CHAIRMAN_MODEL`, `TITLE_MODEL`, `REASONING_EFFORT`,
+`USE_STRUCTURED_RANKINGS`, `OPENROUTER_API_URL`, `DATA_DIR`, `HOST`, `PORT` — all overridable,
+all documented in `.env.example`. Notable side effects:
 
-### Toolchain (implemented)
+- **Fail-fast setup.** A missing `OPENROUTER_API_KEY` now aborts startup with copy-pasteable
+  instructions instead of failing on the first model call.
+- **Loopback by default.** The backend binds `127.0.0.1` rather than `0.0.0.0`, so it isn't
+  exposed to your local network unless you ask for it.
+- **Reasoning effort knob.** `REASONING_EFFORT=high` passes through to every council and
+  chairman call (unset = provider default). Better deliberation, higher cost.
+- **Testable without the network.** Pointing `OPENROUTER_API_URL` at a mock server makes the
+  entire flow exercisable offline — see the recipe in `CLAUDE.md`.
 
-- **Tests:** `pytest` suite (12 tests) covering the ranking parser, aggregate scoring, and
-  storage round-trips/atomicity — the fragile logic. Run: `uv run pytest`.
-- **Lint:** `ruff` wired in with typing modernized to 3.10+ built-in generics. Run:
-  `uv run ruff check backend tests`.
-- **Dependencies refreshed:** backend lockfile upgraded (FastAPI 0.121→0.141, Starlette →1.6,
-  uvicorn 0.38→0.52, pydantic 2.13); frontend to Vite 8, ESLint 10, React 19.2.8. Backend boots
-  and serves; frontend lints and builds clean.
+### Structured Stage 2 rankings
 
-## 2. Recommended next steps, prioritized
+The most fragile part of the pipeline was regex-scraping `FINAL RANKING:` out of prose. Stage 2
+now requests a `json_schema` response (`{"evaluation": ..., "ranking": [...]}`), which every
+current council member supports. Text parsing remains as automatic fallback, and both paths
+normalize bare letters (`"A"` → `"Response A"`) and drop duplicate labels, so a sloppy ballot
+degrades to a partial one instead of corrupting the aggregate. The UI shows the prose
+evaluation, never the raw JSON.
 
-### High value
+### Stage 3 streams
 
-1. **Structured outputs for Stage 2 rankings.** The regex parse of `FINAL RANKING:` is the most
-   fragile part of the system. All four council members advertise structured-output support on
-   OpenRouter now; request the ranking as JSON alongside the prose evaluation:
+The chairman's answer is what you're actually waiting for and it arrived last, after a long
+blank pause. It now streams token by token over the existing SSE channel (`stage3_delta`
+events) with a blinking caret while it writes. Stages 1–2 stay batch — they're read via tabs,
+not live.
 
-   ```python
-   payload["response_format"] = {
-       "type": "json_schema",
-       "json_schema": {
-           "name": "ranking",
-           "strict": True,
-           "schema": {
-               "type": "object",
-               "properties": {
-                   "evaluation": {"type": "string"},
-                   "ranking": {"type": "array", "items": {"type": "string"}},
-               },
-               "required": ["evaluation", "ranking"],
-               "additionalProperties": False,
-           },
-       },
-   }
-   ```
+### Cost is visible
 
-   Keep `parse_ranking_from_text` as the fallback for models that ignore/lack the feature. This
-   eliminates parse failures instead of patching around them.
+Every turn shows a `$0.0421 · 12.3k in / 3.1k out · 9 calls` badge that expands into a
+per-stage, per-model table. A council of four frontier models is ~9 API calls per question;
+that shouldn't be invisible.
 
-2. **Token-level streaming for Stage 3.** The chairman's answer is what the user is actually
-   waiting for, and it arrives last. Pass `stream: true` for the chairman call and forward
-   deltas over the existing SSE channel (`stage3_delta` events). Stages 1–2 can stay batch —
-   they're consumed via tabs, not read live.
+### Efficiency fix found by testing
 
-3. **Show per-turn cost in the UI.** Usage is now captured and persisted per stage result; sum
-   `usage.cost` across a turn and render a small badge on each assistant message. A council of
-   four flagships isn't cheap — surfacing the spend per question is both honest and useful.
+Stage 2 used to poll all of `COUNCIL_MODELS`, including a model that had just failed Stage 1
+and burned its three attempts. Measured against a mock where 1 of 3 models is down, a full
+council run took **12.2s**; polling only the models that answered Stage 1 brings it to
+**6.2s** (retry attempts halved from 4 to 2) with identical output. Ballots from a model whose
+own answer failed were never worth the stall.
 
-### Design improvements
+### Dev environment plumbing
 
-4. **Reduce self-ranking bias.** Each model currently ranks its own (anonymized) answer, and
-   models can recognize their own style. Cheapest fix: exclude each ranker's own response from
-   its ballot — the aggregate math already tolerates unequal vote counts. Also consider
-   shuffling label order per request so "Response A" isn't always the same model.
+- Vite dev server proxies `/api` to the backend, so the frontend uses relative URLs — no
+  hardcoded `localhost:8001`, no dependence on CORS. `VITE_API_BASE` bypasses the proxy;
+  `start.sh` wires `VITE_BACKEND_URL` from your `PORT`.
+- `start.sh` checks for `uv`/`npm`, verifies `.env` has a real key, syncs backend deps,
+  installs frontend deps on first run, and shuts both servers down cleanly on Ctrl+C.
+- `GET /api/config` reports the live council; the UI shows it on the empty state so you can
+  confirm your `.env` took effect without reading logs.
+- Stream failures now surface in the conversation instead of only the browser console, and a
+  total council failure emits a proper `error` event rather than an empty run.
 
-5. **Decide on multi-turn.** The UI hides the input after one exchange, and the council prompts
-   ignore history, so conversations are single-shot by design. Either lean in (rename "New
-   Conversation" to "New Question") or support follow-ups by feeding prior turns into Stage 1
-   and re-enabling the input.
+## Round 1: dependency and correctness pass
 
-6. **Configurable council from the UI.** A `GET /api/models` endpoint exposing
-   `COUNCIL_MODELS`/`CHAIRMAN_MODEL` plus a settings panel would end the edit-config-and-restart
-   loop; OpenRouter's public `/models` catalog could feed a picker.
+- **Models refreshed** from the Nov 2025 set (GPT-5.1, Gemini 3 Pro, Sonnet 4.5, Grok 4).
+- **Shared pooled HTTP client.** Every model call used to open a fresh `httpx.AsyncClient` — a
+  new TCP+TLS handshake per request, ~10 per council turn. Now one pooled client with
+  keep-alive, closed via FastAPI lifespan.
+- **Retries with backoff** on 408/429/5xx, timeouts, and transport errors (2 retries), instead
+  of dropping a model from the council on one blip.
+- **Timeouts sized for reasoning models**: 300s read, 10s connect.
+- **Stage-2 metadata persisted.** `label_to_model` and aggregate rankings were ephemeral, so
+  reloading lost model attribution in Stage 2. Now saved with each assistant message.
+- **Atomic conversation writes** (temp file + `os.replace`); corrupt files are skipped when
+  listing instead of breaking the whole sidebar.
+- **Fixed a real SSE bug.** The frontend parsed each network chunk independently, so any event
+  split across chunks — large Stage 1 payloads almost always are — failed to parse and was
+  silently dropped, leaving stages stuck on a spinner.
+- **React state fixes.** Stream handlers mutated objects held in state; now immutable updates.
+- Logging instead of prints, timezone-aware timestamps, dead root `main.py` removed.
+- **Tooling:** pytest suite + ruff, dependencies upgraded (FastAPI 0.141, uvicorn 0.52,
+  Starlette 1.6, Vite 8, ESLint 10, React 19.2.8).
 
-### Nice to have
+## Still open, roughly in priority order
 
-7. **SQLite instead of JSON files** (stdlib, no new deps) if conversation count grows — JSON is
-   fine at current single-user scale.
-8. **CI.** A ~20-line GitHub Actions workflow: `uv sync && ruff check && pytest` plus
+1. **Self-ranking bias.** Each model still ranks its own anonymized answer, and models can
+   recognize their own style. Cheapest fix: drop each ranker's own response from its ballot —
+   the aggregate math already handles unequal vote counts. Shuffling label order per request
+   would also stop "Response A" from always being the same model.
+2. **Decide on multi-turn.** The input hides after one exchange and the council prompts ignore
+   history, so conversations are single-shot by design. Either lean in (rename "New
+   Conversation" to "New Question") or feed prior turns into Stage 1 and re-enable the input.
+3. **Configurable council from the UI.** `/api/config` is the read half; a settings panel plus
+   a `POST` would end the edit-`.env`-and-restart loop. OpenRouter's public `/models` catalog
+   could populate a picker.
+4. **CI.** ~20 lines of GitHub Actions: `uv sync && ruff check && pytest`, then
    `npm ci && npm run lint && npm run build`.
-9. **TypeScript on the frontend** — the codebase is small enough that migration is cheap, and
-   the stage/message shapes deserve types.
-10. **Surface stream errors in the UI** — they currently go to the console only; a failed stage
-    should show a visible error state and ideally a retry.
-11. **OpenRouter niceties:** provider routing preferences (e.g. sort by throughput), per-model
-    `reasoning` effort controls, and prompt caching where supported.
+5. **Prompt caching.** Stage 2 sends the same long response block to every ranker, and Stage 3
+   resends everything again. Cache-control breakpoints on the shared prefix would cut input
+   cost meaningfully at current volumes.
+6. **TypeScript on the frontend** — small enough codebase that migration is cheap, and the
+   stage/message shapes deserve types.
+7. **SQLite instead of JSON files** if conversation count ever grows (stdlib, no new deps).
+8. **Export conversations** to markdown/PDF.
 
-## 3. Deliberately unchanged
+## Deliberately unchanged
 
 - **JSON file storage** — right-sized for a local, single-user tool.
 - **The 3-stage flow and anonymization scheme** — the core idea; works as designed.
-- **The non-streaming `POST /message` endpoint** — kept for programmatic use even though the UI
-  uses the SSE endpoint.
+- **The non-streaming `POST /message` endpoint** — kept for programmatic use even though the
+  UI uses the SSE endpoint.

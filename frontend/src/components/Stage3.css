@@ -23,3 +23,20 @@
   line-height: 1.7;
   font-size: 15px;
 }
+
+/* Blinking caret shown while the chairman's answer is still streaming */
+.streaming-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: #4a90e2;
+  animation: streaming-blink 1s steps(2, start) infinite;
+}
+
+@keyframes streaming-blink {
+  to {
+    visibility: hidden;
+  }
+}

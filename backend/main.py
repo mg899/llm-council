@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -11,20 +12,28 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from . import storage
+from . import config, storage
 from .council import (
     calculate_aggregate_rankings,
     generate_conversation_title,
     run_full_council,
     stage1_collect_responses,
     stage2_collect_rankings,
-    stage3_synthesize_final,
+    stream_stage3_synthesis,
 )
 from .openrouter import close_client
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Fail fast on unusable configuration rather than at first model call
+    config.validate()
+    logger.info("Council: %s", ", ".join(config.COUNCIL_MODELS))
+    logger.info("Chairman: %s | Titles: %s", config.CHAIRMAN_MODEL, config.TITLE_MODEL)
+    if config.REASONING_EFFORT:
+        logger.info("Reasoning effort: %s", config.REASONING_EFFORT)
     yield
     # Close the pooled OpenRouter HTTP client on shutdown
     await close_client()
@@ -32,7 +41,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="LLM Council API", lifespan=lifespan)
 
-# Enable CORS for local development
+# Allow direct browser access from the Vite dev server. Not needed when the
+# frontend uses the Vite proxy (same origin), but harmless and useful if it
+# is pointed straight at this port via VITE_API_BASE.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://localhost:3000"],
@@ -71,6 +82,16 @@ class Conversation(BaseModel):
 async def root():
     """Health check endpoint."""
     return {"status": "ok", "service": "LLM Council API"}
+
+
+@app.get("/api/config")
+async def get_config():
+    """Expose the active council so the UI can show who is on it."""
+    return {
+        "council_models": config.COUNCIL_MODELS,
+        "chairman_model": config.CHAIRMAN_MODEL,
+        "reasoning_effort": config.REASONING_EFFORT,
+    }
 
 
 @app.get("/api/conversations", response_model=list[ConversationMetadata])
@@ -141,6 +162,11 @@ async def send_message(conversation_id: str, request: SendMessageRequest):
     }
 
 
+def _sse(event_type: str, **fields) -> str:
+    """Format one Server-Sent Event line."""
+    return f"data: {json.dumps({'type': event_type, **fields})}\n\n"
+
+
 @app.post("/api/conversations/{conversation_id}/message/stream")
 async def send_message_stream(conversation_id: str, request: SendMessageRequest):
     """
@@ -166,26 +192,46 @@ async def send_message_stream(conversation_id: str, request: SendMessageRequest)
                 title_task = asyncio.create_task(generate_conversation_title(request.content))
 
             # Stage 1: Collect responses
-            yield f"data: {json.dumps({'type': 'stage1_start'})}\n\n"
+            yield _sse('stage1_start')
             stage1_results = await stage1_collect_responses(request.content)
-            yield f"data: {json.dumps({'type': 'stage1_complete', 'data': stage1_results})}\n\n"
+            yield _sse('stage1_complete', data=stage1_results)
+
+            if not stage1_results:
+                yield _sse('error', message='All council models failed to respond.')
+                return
 
             # Stage 2: Collect rankings
-            yield f"data: {json.dumps({'type': 'stage2_start'})}\n\n"
-            stage2_results, label_to_model = await stage2_collect_rankings(request.content, stage1_results)
+            yield _sse('stage2_start')
+            stage2_results, label_to_model = await stage2_collect_rankings(
+                request.content, stage1_results
+            )
             aggregate_rankings = calculate_aggregate_rankings(stage2_results, label_to_model)
-            yield f"data: {json.dumps({'type': 'stage2_complete', 'data': stage2_results, 'metadata': {'label_to_model': label_to_model, 'aggregate_rankings': aggregate_rankings}})}\n\n"
+            yield _sse(
+                'stage2_complete',
+                data=stage2_results,
+                metadata={
+                    'label_to_model': label_to_model,
+                    'aggregate_rankings': aggregate_rankings,
+                },
+            )
 
-            # Stage 3: Synthesize final answer
-            yield f"data: {json.dumps({'type': 'stage3_start'})}\n\n"
-            stage3_result = await stage3_synthesize_final(request.content, stage1_results, stage2_results)
-            yield f"data: {json.dumps({'type': 'stage3_complete', 'data': stage3_result})}\n\n"
+            # Stage 3: Synthesize final answer, streamed token by token
+            yield _sse('stage3_start', model=config.CHAIRMAN_MODEL)
+            stage3_result = None
+            async for chunk in stream_stage3_synthesis(
+                request.content, stage1_results, stage2_results
+            ):
+                if chunk['type'] == 'delta':
+                    yield _sse('stage3_delta', text=chunk['text'])
+                else:
+                    stage3_result = chunk['result']
+            yield _sse('stage3_complete', data=stage3_result)
 
             # Wait for title generation if it was started
             if title_task:
                 title = await title_task
                 storage.update_conversation_title(conversation_id, title)
-                yield f"data: {json.dumps({'type': 'title_complete', 'data': {'title': title}})}\n\n"
+                yield _sse('title_complete', data={'title': title})
 
             # Save complete assistant message
             storage.add_assistant_message(
@@ -197,11 +243,11 @@ async def send_message_stream(conversation_id: str, request: SendMessageRequest)
             )
 
             # Send completion event
-            yield f"data: {json.dumps({'type': 'complete'})}\n\n"
+            yield _sse('complete')
 
         except Exception as e:
-            # Send error event
-            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+            logger.exception("Council run failed for conversation %s", conversation_id)
+            yield _sse('error', message=str(e))
 
     return StreamingResponse(
         event_generator(),
@@ -209,12 +255,14 @@ async def send_message_stream(conversation_id: str, request: SendMessageRequest)
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
+            # Disable proxy buffering so stages arrive as they finish
+            "X-Accel-Buffering": "no",
         }
     )
 
 
 if __name__ == "__main__":
-    import logging
+    import sys
 
     import uvicorn
 
@@ -222,4 +270,11 @@ if __name__ == "__main__":
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    uvicorn.run(app, host="0.0.0.0", port=8001)
+
+    try:
+        config.validate()
+    except config.ConfigError as e:
+        print(f"\nConfiguration error:\n{e}\n", file=sys.stderr)
+        sys.exit(1)
+
+    uvicorn.run(app, host=config.HOST, port=config.PORT)

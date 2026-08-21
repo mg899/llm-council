@@ -1,0 +1,50 @@
+.turn-cost {
+  margin: 8px 0 12px;
+}
+
+.turn-cost-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  color: #666;
+  background: #f7f7f9;
+  border: 1px solid #e2e2e8;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.turn-cost-summary:hover {
+  background: #f0f0f4;
+  color: #333;
+}
+
+.turn-cost-total {
+  font-weight: 600;
+  color: #4a90e2;
+}
+
+.turn-cost-caret {
+  color: #999;
+}
+
+.turn-cost-table {
+  margin-top: 8px;
+  font-size: 12px;
+  border-collapse: collapse;
+}
+
+.turn-cost-table th,
+.turn-cost-table td {
+  padding: 4px 12px 4px 0;
+  text-align: left;
+  color: #555;
+}
+
+.turn-cost-table th {
+  font-weight: 600;
+  color: #888;
+  border-bottom: 1px solid #e2e2e8;
+}

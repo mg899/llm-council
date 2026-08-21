@@ -4,10 +4,13 @@ import ChatInterface from './components/ChatInterface';
 import { api } from './api';
 import './App.css';
 
+const EMPTY_LOADING = { stage1: false, stage2: false, stage3: false };
+
 function App() {
   const [conversations, setConversations] = useState([]);
   const [currentConversationId, setCurrentConversationId] = useState(null);
   const [currentConversation, setCurrentConversation] = useState(null);
+  const [councilConfig, setCouncilConfig] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
 
   const loadConversations = async () => {
@@ -28,10 +31,12 @@ function App() {
     }
   };
 
-  // Load the conversation list once on mount
+  // Load the conversation list and active council once on mount
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial data fetch
     loadConversations();
+    api.getConfig().then(setCouncilConfig).catch((error) => {
+      console.error('Failed to load council config:', error);
+    });
   }, []);
 
   const handleNewConversation = async () => {
@@ -88,11 +93,8 @@ function App() {
         stage2: null,
         stage3: null,
         metadata: null,
-        loading: {
-          stage1: false,
-          stage2: false,
-          stage3: false,
-        },
+        error: null,
+        loading: { ...EMPTY_LOADING },
       };
 
       // Add the partial assistant message
@@ -133,7 +135,20 @@ function App() {
 
           case 'stage3_start':
             updateLastMessage((msg) => ({
+              stage3: { model: event.model, response: '', streaming: true },
               loading: { ...msg.loading, stage3: true },
+            }));
+            break;
+
+          case 'stage3_delta':
+            // Append streamed text; the spinner gives way to live output
+            updateLastMessage((msg) => ({
+              stage3: {
+                model: msg.stage3?.model,
+                response: (msg.stage3?.response || '') + event.text,
+                streaming: true,
+              },
+              loading: { ...msg.loading, stage3: false },
             }));
             break;
 
@@ -157,6 +172,10 @@ function App() {
 
           case 'error':
             console.error('Stream error:', event.message);
+            updateLastMessage(() => ({
+              error: event.message,
+              loading: { ...EMPTY_LOADING },
+            }));
             setIsLoading(false);
             break;
 
@@ -166,10 +185,10 @@ function App() {
       });
     } catch (error) {
       console.error('Failed to send message:', error);
-      // Remove optimistic messages on error
-      setCurrentConversation((prev) => ({
-        ...prev,
-        messages: prev.messages.slice(0, -2),
+      // Surface the failure on the pending assistant message
+      updateLastMessage(() => ({
+        error: error.message || 'Request failed',
+        loading: { ...EMPTY_LOADING },
       }));
       setIsLoading(false);
     }
@@ -185,6 +204,7 @@ function App() {
       />
       <ChatInterface
         conversation={currentConversation}
+        councilConfig={councilConfig}
         onSendMessage={handleSendMessage}
         isLoading={isLoading}
       />
