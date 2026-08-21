@@ -40,6 +40,10 @@ Create a `.env` file in the project root:
 OPENROUTER_API_KEY=sk-or-v1-...
 ```
 
+If the key is already in your environment there is nothing to create — the
+backend also reads `openrouter_key` and `OPENROUTER_KEY`, which is what hosted
+environments tend to inject.
+
 Get your API key at [openrouter.ai](https://openrouter.ai/). Make sure to purchase the credits you need, or sign up for automatic top up.
 
 ### 3. Configure Models (Optional)
@@ -92,6 +96,13 @@ npm run dev
 ```
 
 Then open http://localhost:5173 in your browser.
+
+### In a container or remote sandbox
+
+Forward port 5173 and open it. Only that one port needs to be reachable: the
+dev server binds all interfaces and accepts any `Host` header, and it proxies
+`/api` to the backend from inside, so the backend keeps its loopback-only
+default. Outbound access to `openrouter.ai` is the only other requirement.
 
 ## Development
 

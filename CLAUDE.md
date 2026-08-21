@@ -19,6 +19,9 @@ LLM Council is a 3-stage deliberation system where multiple LLMs collaboratively
 - `HOST`/`PORT` — defaults to **127.0.0.1:8001** (loopback, not 0.0.0.0; port 8000 was taken)
 - `validate()` raises `ConfigError` with setup instructions when the API key is missing;
   called at app startup and by `__main__` before uvicorn boots
+- API key is read from the first of `OPENROUTER_API_KEY`, `openrouter_key`, or
+  `OPENROUTER_KEY` that is set, so a hosted environment can inject it under its
+  own name without the key being copied into `.env`
 
 **`openrouter.py`**
 - `query_model()`: Single async model query
@@ -232,3 +235,14 @@ Frontend: Display with tabs + validation UI
 The entire flow is async/parallel where possible to minimize latency. The frontend consumes
 the SSE endpoint, so each stage renders as soon as it completes rather than waiting for the
 whole flow.
+
+## Running Outside a Local Dev Machine
+
+The backend binds `127.0.0.1` by default on purpose. In a container that is
+still the right default: expose only the Vite port (`host: true`,
+`allowedHosts: true` in `frontend/vite.config.js`, `FRONTEND_PORT` to move it)
+and let it proxy `/api` to the backend over loopback. Nothing needs the backend
+port to be externally reachable.
+
+`start.sh` accepts the key from the environment as well as from `.env`, and only
+insists on a `.env` file when the environment has no key at all.

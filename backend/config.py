@@ -17,6 +17,15 @@ def _env_str(name: str, default: str) -> str:
     return value.strip() if value and value.strip() else default
 
 
+def _env_first(*names: str) -> str | None:
+    """Return the first of `names` that is set to a non-blank value."""
+    for name in names:
+        value = os.getenv(name)
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
 def _env_list(name: str, default: list[str]) -> list[str]:
     """Read a comma-separated list setting (e.g. COUNCIL_MODELS)."""
     raw = os.getenv(name)
@@ -25,8 +34,12 @@ def _env_list(name: str, default: list[str]) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
-# OpenRouter API key - required to talk to any model
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+# OpenRouter API key - required to talk to any model. Hosted environments
+# inject secrets under a name we don't control, so accept the common variants
+# rather than forcing the key to be copied into .env under one exact spelling.
+OPENROUTER_API_KEY = _env_first(
+    "OPENROUTER_API_KEY", "openrouter_key", "OPENROUTER_KEY"
+)
 
 # Council members - list of OpenRouter model identifiers.
 # Browse https://openrouter.ai/models for the full catalog.
@@ -79,10 +92,12 @@ def validate() -> None:
     """Fail fast, with actionable instructions, on an unusable config."""
     if not OPENROUTER_API_KEY:
         raise ConfigError(
-            "OPENROUTER_API_KEY is not set.\n"
-            "  1. Copy the template:  cp .env.example .env\n"
-            "  2. Add your key from https://openrouter.ai/settings/keys\n"
-            "  3. Restart the backend."
+            "No OpenRouter API key found.\n"
+            "  Set OPENROUTER_API_KEY (or openrouter_key) in the environment,\n"
+            "  or put it in .env:\n"
+            "    1. Copy the template:  cp .env.example .env\n"
+            "    2. Add your key from https://openrouter.ai/settings/keys\n"
+            "    3. Restart the backend."
         )
     if not COUNCIL_MODELS:
         raise ConfigError("COUNCIL_MODELS is empty - the council needs at least one model.")
